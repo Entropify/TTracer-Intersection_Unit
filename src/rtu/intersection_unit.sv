@@ -89,7 +89,7 @@ package iu_types_pkg;
         TRI_M       = 7'd33,  // along x D                         M_SCAL_VEC fmt 1  7
         TRI_SLID    = 7'd34,  // slid = along x D - to_corner      M_VSUB            7
         TRI_SLIDSQ  = 7'd35,  // |slid_s|^2                        M_DOT fmt 0      11  (u,v by K)
-        TRI_FAR     = 7'd36,  // 225 < that ?                      M_LT              3  yes: miss
+        TRI_FAR     = 7'd36,  // 225 < that ?                     free compare      1  yes: miss
         TRI_P       = 7'd37,  // P = D x e2s                       M_CROSS fmt 1    14
         TRI_DET     = 7'd38,  // det = e1s . P                     M_DOT fmt 0      11
         TRI_ATOP    = 7'd39,  // alpha_top = slid_s . P            M_DOT fmt 0      11
@@ -408,7 +408,6 @@ module intersection_unit #(
         SRC_RADIUS, // the raw radius of the winner, unshifted
         SRC_WA,     // winner: H, or C when the ray started inside
         SRC_WB,     // winner: C, or H when the ray started inside
-        SRC_C225,   // constant 225 (0x7080), the 15-unit triangle gate
         SRC_DET,    // det, then the partial distance in stage 4
         SRC_ATOP,   // alpha_top, then alpha
         SRC_BTOP,   // beta_top, then beta
@@ -764,7 +763,10 @@ module intersection_unit #(
             TRI_M:       begin opcode = M_SCAL_VEC; fmt = 1'b1; src_u = SRC_ALONG; src_v = SRC_D;     end
             TRI_SLID:    begin opcode = M_VSUB;     fmt = 1'b0; src_u = SRC_PRV;   src_v = SRC_TC;    end
             TRI_SLIDSQ:  begin opcode = M_DOT;      fmt = 1'b0; src_u = SRC_TC;    src_v = SRC_TC;    sh_u = SH_K; sh_v = SH_K; end
-            TRI_FAR:     begin opcode = M_LT;       fmt = 1'b0; src_u = SRC_C225;  src_v = SRC_PRV;   end
+            // TRI_FAR has no row here on purpose: the 225 gate is a free
+            // compare, see cmp_free. It used to compare 0x7080 (225 in POS)
+            // against the previous result through the Decode, which is the same
+            // test as result_q > 28800 and costs three cycles instead of one.
             // stage 2: P, det and the top of alpha, all from the two edges that
             // are still sitting in registers since the first burst
             TRI_P:       begin opcode = M_CROSS;    fmt = 1'b1; src_u = SRC_D;     src_v = SRC_C;     sh_v = SH_K; end
@@ -825,7 +827,6 @@ module intersection_unit #(
             // subtract gives H - C outside the surface and C - H inside it
             SRC_WA:    src_sel = best_flip_q ? {slot_c, slot_d, slot_e} : hit_point_q;
             SRC_WB:    src_sel = best_flip_q ? hit_point_q : {slot_c, slot_d, slot_e};
-            SRC_C225:  src_sel = {16'd0, 16'd0, 16'h7080};
             SRC_DET:   src_sel = {16'd0, 16'd0, slot_i};
             SRC_ATOP:  src_sel = {16'd0, 16'd0, slot_b};
             SRC_BTOP:  src_sel = {16'd0, 16'd0, slot_j};
@@ -1168,6 +1169,13 @@ module intersection_unit #(
                         // index alone does not say where they go
                         if (bv_phase == PH_TRI_E) begin
                             tri_mag <= tri_mag_next;
+                            // K for a triangle comes from the largest of its six
+                            // edge words, so it can only be latched on the last
+                            // one. Without this the test runs on the bubble's K,
+                            // which is not the triangle's size: the squares lose
+                            // their overflow headroom and the 225 gate threshold
+                            // scales with the wrong number.
+                            if (sram_w_index == 3'd6) k_q <= k_next;
                             case (sram_w_index)
                                 3'd1: slot_c <= sram_rdata;  // edge 2 z
                                 3'd2: slot_d <= sram_rdata;  // edge 2 y
